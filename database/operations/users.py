@@ -338,6 +338,40 @@ async def get_all_users() -> list[dict[str, Any]]:
             ]
 
 
+async def list_platform_profiles() -> list[dict[str, Any]]:
+    """List Broca platform_profiles for ADE / callers that pick who is speaking.
+
+    One row per (platform, platform_user_id). Plugin-agnostic — Telegram,
+    ADE, Otto bridge, webchat, etc. all appear here when Broca has seen them.
+    """
+    async with get_pool().connection() as db:
+        async with db.execute(
+            """
+            SELECT id, letta_user_id, platform, platform_user_id, username,
+                   display_name, created_at, last_active
+            FROM platform_profiles
+            ORDER BY
+              CASE WHEN last_active IS NULL THEN 1 ELSE 0 END,
+              last_active DESC,
+              id ASC
+            """
+        ) as cursor:
+            rows = await cursor.fetchall()
+            return [
+                {
+                    "id": row[0],
+                    "letta_user_id": row[1],
+                    "platform": row[2],
+                    "platform_user_id": row[3],
+                    "username": row[4],
+                    "display_name": row[5],
+                    "created_at": row[6],
+                    "last_active": row[7],
+                }
+                for row in rows
+            ]
+
+
 async def get_platform_profile_id(letta_user_id: int) -> tuple[int, str] | None:
     """Get platform profile ID and platform user ID for a Letta user."""
     async with get_pool().connection() as db:
