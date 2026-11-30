@@ -6,7 +6,6 @@ integration with Broca2's database and queue systems.
 """
 
 import asyncio
-import json
 import logging
 import os
 from datetime import datetime
@@ -89,20 +88,9 @@ class WebChatMessageHandler:
     @staticmethod
     def _parse_existing_human_block(raw: Optional[str]) -> Tuple[Optional[str], str]:
         """Return (created_at, content) from an existing human block value."""
-        if not raw:
-            return None, ""
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError, json.JSONDecodeError):
-            return None, str(raw)
-        if not isinstance(parsed, dict):
-            return None, str(raw)
-        data = parsed.get("data") if parsed.get("type") == "human_core" else parsed
-        if not isinstance(data, dict):
-            return None, str(raw)
-        created = data.get("created_at")
-        content = data.get("content") or ""
-        return (str(created) if created else None), str(content)
+        from common.human_block import parse_legacy_human_core
+
+        return parse_legacy_human_core(raw)
 
     @staticmethod
     def _preserve_agent_notes(existing_content: str) -> str:
@@ -174,16 +162,8 @@ class WebChatMessageHandler:
         if notes:
             lines.append(notes)
 
-        block_value = json.dumps(
-            {
-                "type": "human_core",
-                "data": {
-                    "name": tasks_username,
-                    "created_at": created_at,
-                    "content": "\n".join(lines),
-                },
-            }
-        )
+        # Plain prose only — never re-wrap as human_core JSON.
+        block_value = "\n".join(lines)
         try:
             await asyncio.to_thread(
                 client.blocks.update,

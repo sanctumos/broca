@@ -59,20 +59,10 @@ async def get_or_create_letta_user(
         if username:
             block_content.append(f"This user's {channel_label} Username is: {username}")
 
+        # Plain prose only — never JSON-wrap human blocks (shows up raw in ADE/context).
         block_data = {
             "label": "human",  # Always use "human" as the label
-            "value": json.dumps(
-                {
-                    "type": "human_core",
-                    "data": {
-                        "name": display_name
-                        or username
-                        or f"Unknown User {platform_user_id}",
-                        "created_at": now,
-                        "content": "\n".join(block_content),
-                    },
-                }
-            ),
+            "value": "\n".join(block_content),
         }
         # Sync SDK call run in thread to avoid blocking the event loop
         block = await asyncio.to_thread(client.blocks.create, **block_data)

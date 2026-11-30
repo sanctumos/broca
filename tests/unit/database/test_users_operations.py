@@ -27,6 +27,15 @@ async def test_get_or_create_letta_user_new_user(temp_db):
             platform_user_id="telegram_123",
         )
         assert user is not None
+        mock_client.blocks.create.assert_called_once()
+        kwargs = mock_client.blocks.create.call_args.kwargs
+        assert kwargs["label"] == "human"
+        value = kwargs["value"]
+        assert isinstance(value, str)
+        assert not value.lstrip().startswith("{")
+        assert "human_core" not in value
+        assert "About Me (Test, User)" in value
+        assert "telegram_123" in value
 
 
 @pytest.mark.unit

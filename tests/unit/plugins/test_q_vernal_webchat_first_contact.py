@@ -123,7 +123,9 @@ async def test_sync_human_block_does_not_reset_created_at():
         )
 
     client.blocks.update.assert_called_once()
-    payload = json.loads(client.blocks.update.call_args.kwargs["value"])
-    assert payload["data"]["created_at"] == "2026-05-24T23:32:43.208062"
-    assert "Keeps receipts" in payload["data"]["content"]
-    assert "First conversation" not in payload["data"]["content"]
+    value = client.blocks.update.call_args.kwargs["value"]
+    # Must be plain prose — never the legacy human_core JSON envelope.
+    assert not str(value).lstrip().startswith("{")
+    assert "Keeps receipts" in value
+    assert "About Me (chuck)" in value
+    assert "First conversation" not in value
