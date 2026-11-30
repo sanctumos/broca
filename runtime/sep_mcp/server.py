@@ -1,6 +1,7 @@
-"""Minimal MCP stdio server for SEP tools (no third-party mcp package).
+"""SEP MCP stdio server — official mcp SDK (same pattern as SMCP for Letta).
 
-Speaks JSON-RPC 2.0 with Content-Length framing (MCP transport).
+Tools: lookup_users, send_message. Talks to Broca SEP control over Unix socket
+(or BROCA_SEP_URL HTTP).
 """
 
 from __future__ import annotations
@@ -11,22 +12,34 @@ import logging
 import sys
 from typing import Any
 
+# WARNING+ to stderr only — stdout is JSON-RPC
+logging.basicConfig(
+    level=logging.WARNING,
+    format="%(levelname)s: %(message)s",
+    stream=sys.stderr,
+    force=True,
+)
+logger = logging.getLogger("broca-sep-mcp")
+
+from mcp.server import NotificationOptions, Server
+from mcp.server.models import InitializationOptions
+from mcp.server.stdio import stdio_server
+from mcp.types import TextContent, Tool
+
 from runtime.sep_mcp.client import sep_call
 
-logger = logging.getLogger(__name__)
-
-PROTOCOL_VERSION = "2024-11-05"
-SERVER_INFO = {"name": "broca-sep", "version": "0.1.0"}
+SERVER_NAME = "broca-sep"
+SERVER_VERSION = "0.1.0"
 
 TOOLS = [
-    {
-        "name": "lookup_users",
-        "description": (
+    Tool(
+        name="lookup_users",
+        description=(
             "Search users known to this Broca instance. Returns people and their "
             "sendable channels (platforms with a send handler). Use before "
             "send_message when you need a profile_id or platform + platform_user_id."
         ),
-        "inputSchema": {
+        inputSchema={
             "type": "object",
             "properties": {
                 "query": {
@@ -40,15 +53,15 @@ TOOLS = [
                 },
             },
         },
-    },
-    {
-        "name": "send_message",
-        "description": (
+    ),
+    Tool(
+        name="send_message",
+        description=(
             "Send a message to a Broca user on a chosen channel mid-turn "
             "(SEP). Does not end the current speaker's turn. Provide "
             "profile_id OR platform + platform_user_id, plus text."
         ),
-        "inputSchema": {
+        inputSchema={
             "type": "object",
             "properties": {
                 "text": {"type": "string", "description": "Message body to send"},
@@ -67,143 +80,79 @@ TOOLS = [
             },
             "required": ["text"],
         },
-    },
+    ),
 ]
 
 
-def _read_message(stdin_buffer: Any) -> dict[str, Any] | None:
-    """Read one Content-Length framed JSON-RPC message from a binary stdin."""
-    headers: dict[str, str] = {}
-    while True:
-        line = stdin_buffer.readline()
-        if not line:
-            return None
-        if line in (b"\r\n", b"\n"):
-            break
-        if b":" in line:
-            key, _, val = line.partition(b":")
-            headers[key.decode("ascii").strip().lower()] = val.decode("ascii").strip()
+def create_server() -> Server:
+    server = Server(SERVER_NAME)
 
-    length = int(headers.get("content-length", "0"))
-    if length <= 0:
-        return None
-    body = stdin_buffer.read(length)
-    if not body:
-        return None
-    return json.loads(body.decode("utf-8"))
+    @server.list_tools()
+    async def list_tools() -> list[Tool]:
+        return TOOLS
 
+    @server.call_tool()
+    async def call_tool(name: str, arguments: dict[str, Any] | None):
+        args = arguments or {}
+        if name == "lookup_users":
+            result = await sep_call(
+                "lookup_users",
+                {
+                    "query": args.get("query"),
+                    "limit": args.get("limit", 50),
+                },
+            )
+        elif name == "send_message":
+            result = await sep_call(
+                "send_message",
+                {
+                    "text": args.get("text"),
+                    "profile_id": args.get("profile_id"),
+                    "platform": args.get("platform"),
+                    "platform_user_id": args.get("platform_user_id"),
+                },
+            )
+        else:
+            result = {"ok": False, "error": f"unknown tool: {name}"}
 
-def _write_message(payload: dict[str, Any]) -> None:
-    raw = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    sys.stdout.buffer.write(
-        f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii") + raw
-    )
-    sys.stdout.buffer.flush()
+        text = json.dumps(result, indent=2, ensure_ascii=False)
+        # MCP call_tool returns list of content blocks
+        return [TextContent(type="text", text=text)]
 
-
-async def _call_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-    if name == "lookup_users":
-        return await sep_call(
-            "lookup_users",
-            {
-                "query": arguments.get("query"),
-                "limit": arguments.get("limit", 50),
-            },
-        )
-    if name == "send_message":
-        return await sep_call(
-            "send_message",
-            {
-                "text": arguments.get("text"),
-                "profile_id": arguments.get("profile_id"),
-                "platform": arguments.get("platform"),
-                "platform_user_id": arguments.get("platform_user_id"),
-            },
-        )
-    return {"ok": False, "error": f"unknown tool: {name}"}
-
-
-def _tool_result(result: dict[str, Any]) -> dict[str, Any]:
-    text = json.dumps(result, indent=2, ensure_ascii=False)
-    is_error = not result.get("ok", True)
-    return {
-        "content": [{"type": "text", "text": text}],
-        "isError": is_error,
-    }
-
-
-async def _dispatch(msg: dict[str, Any]) -> dict[str, Any] | None:
-    method = msg.get("method")
-    msg_id = msg.get("id")
-    params = msg.get("params") or {}
-
-    # Notifications (no id) — ignore
-    if msg_id is None and method:
-        if method == "notifications/initialized":
-            return None
-        return None
-
-    if method == "initialize":
-        return {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "result": {
-                "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": {"tools": {}},
-                "serverInfo": SERVER_INFO,
-            },
-        }
-
-    if method == "ping":
-        return {"jsonrpc": "2.0", "id": msg_id, "result": {}}
-
-    if method == "tools/list":
-        return {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "result": {"tools": TOOLS},
-        }
-
-    if method == "tools/call":
-        name = params.get("name") or ""
-        arguments = params.get("arguments") or {}
-        if not isinstance(arguments, dict):
-            arguments = {}
-        result = await _call_tool(name, arguments)
-        return {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "result": _tool_result(result),
-        }
-
-    return {
-        "jsonrpc": "2.0",
-        "id": msg_id,
-        "error": {"code": -32601, "message": f"Method not found: {method}"},
-    }
+    return server
 
 
 async def run_stdio() -> None:
-    """Main stdio MCP loop."""
-    logging.basicConfig(level=logging.INFO, stream=sys.stderr)
-    loop = asyncio.get_running_loop()
-    stdin = sys.stdin.buffer
+    """Main stdio MCP loop (Letta-compatible)."""
+    # Quiet any handlers that might touch stdout
+    root = logging.getLogger()
+    for handler in list(root.handlers):
+        if isinstance(handler, logging.StreamHandler) and getattr(
+            handler, "stream", None
+        ) is sys.stdout:
+            root.removeHandler(handler)
 
-    while True:
-        msg = await loop.run_in_executor(None, _read_message, stdin)
-        if msg is None:
-            break
-        try:
-            response = await _dispatch(msg)
-        except Exception as exc:
-            logger.exception("SEP MCP dispatch error")
-            if "id" in msg:
-                response = {
-                    "jsonrpc": "2.0",
-                    "id": msg.get("id"),
-                    "error": {"code": -32603, "message": str(exc)},
-                }
-            else:
-                response = None
-        if response is not None:
-            _write_message(response)
+    server = create_server()
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(
+            read_stream,
+            write_stream,
+            InitializationOptions(
+                server_name=SERVER_NAME,
+                server_version=SERVER_VERSION,
+                capabilities=server.get_capabilities(
+                    notification_options=NotificationOptions(),
+                    experimental_capabilities={},
+                ),
+            ),
+        )
+
+
+def main() -> None:
+    try:
+        asyncio.run(run_stdio())
+    except KeyboardInterrupt:
+        pass
+    except Exception as exc:
+        logger.error("SEP MCP server error: %s", exc, exc_info=True)
+        sys.exit(1)

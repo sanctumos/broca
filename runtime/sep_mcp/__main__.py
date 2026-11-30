@@ -17,9 +17,9 @@ if str(_ROOT) not in sys.path:
 
 
 def main() -> None:
-    from runtime.sep_mcp.server import run_stdio
+    from runtime.sep_mcp.server import main as server_main
 
-    asyncio.run(run_stdio())
+    server_main()
 
 
 if __name__ == "__main__":
