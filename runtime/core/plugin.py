@@ -291,6 +291,14 @@ class PluginManager:
         """
         return self._platform_handlers.get(platform)
 
+    def list_sendable_platforms(self) -> list[str]:
+        """Platforms with a registered send/message handler (SEP channels)."""
+        return sorted(self._platform_handlers.keys())
+
+    def can_send(self, platform: str) -> bool:
+        """True if ``platform`` has a registered send handler."""
+        return platform in self._platform_handlers
+
     async def discover_plugins(
         self, plugins_dir: str = "plugins", config: dict[str, Any] | None = None
     ) -> None:

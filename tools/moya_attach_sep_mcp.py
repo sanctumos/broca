@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Register Broca SEP stdio MCP on Letta and attach lookup_users + send_message.
+
+Run on moya (or with tunnel to Letta). Requires LETTA_API_KEY.
+
+Env:
+  LETTA_BASE          default http://127.0.0.1:8284
+  LETTA_API_KEY       required
+  SEP_AGENT_ID        Letta agent to attach (required)
+  SEP_MCP_SERVER_NAME default broca-sep-<uid>
+  SEP_MCP_RUN_SCRIPT  path to run-sep-mcp-stdio.sh for that Broca
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import urllib.error
+import urllib.request
+
+LETTA_BASE = os.getenv("LETTA_BASE", "http://127.0.0.1:8284").rstrip("/")
+AGENT_ID = os.getenv("SEP_AGENT_ID", "").strip()
+SERVER_NAME = os.getenv("SEP_MCP_SERVER_NAME", "broca-sep").strip()
+RUN_SCRIPT = os.getenv("SEP_MCP_RUN_SCRIPT", "").strip()
+TOOL_NAMES = frozenset({"lookup_users", "send_message"})
+
+
+def req(method: str, path: str, body: dict | None = None):
+    key = os.environ["LETTA_API_KEY"]
+    data = None if body is None else json.dumps(body).encode()
+    if method.upper() in ("POST", "PATCH", "PUT") and data is None:
+        data = b""
+    r = urllib.request.Request(
+        LETTA_BASE + path,
+        data=data,
+        method=method.upper(),
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        },
+    )
+    try:
+        with urllib.request.urlopen(r, timeout=180) as resp:
+            raw = resp.read().decode()
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        print(e.read().decode()[:2000], file=sys.stderr)
+        raise
+
+
+def tool_list(payload):
+    if isinstance(payload, list):
+        return payload
+    return payload.get("tools") or payload.get("data") or []
+
+
+def main() -> int:
+    if not os.getenv("LETTA_API_KEY"):
+        print("LETTA_API_KEY required", file=sys.stderr)
+        return 2
+    if not AGENT_ID:
+        print("SEP_AGENT_ID required", file=sys.stderr)
+        return 2
+    if not RUN_SCRIPT:
+        print("SEP_MCP_RUN_SCRIPT required", file=sys.stderr)
+        return 2
+
+    existing = req("GET", "/v1/mcp-servers/")
+    servers = existing if isinstance(existing, list) else existing.get("mcp_servers", [])
+    server_id = None
+    for s in servers or []:
+        if (s.get("server_name") or s.get("name")) == SERVER_NAME:
+            server_id = s.get("id")
+            print("reuse mcp server", server_id)
+            break
+
+    if not server_id:
+        created = req(
+            "POST",
+            "/v1/mcp-servers/",
+            {
+                "server_name": SERVER_NAME,
+                "config": {
+                    "mcp_server_type": "stdio",
+                    "command": RUN_SCRIPT,
+                    "args": [],
+                },
+            },
+        )
+        server_id = created.get("id") or (created.get("mcp_server") or {}).get("id")
+        print("created mcp server", server_id)
+
+    for method, path, label in (
+        ("POST", f"/v1/mcp-servers/connect/{server_id}", "connect"),
+        ("POST", f"/v1/mcp-servers/{server_id}/refresh", "refresh"),
+        ("POST", f"/v1/tools/mcp/servers/{SERVER_NAME}/sync", "sync"),
+    ):
+        try:
+            req(method, path)
+            print(label, "ok")
+        except Exception as exc:
+            print(label, "skip/fail", exc)
+
+    tools = tool_list(req("GET", f"/v1/mcp-servers/{server_id}/tools"))
+    attach_ids = []
+    for t in tools:
+        name = t.get("name") or ""
+        if name in TOOL_NAMES or name.endswith("lookup_users") or name.endswith(
+            "send_message"
+        ):
+            tid = t.get("id")
+            if tid:
+                attach_ids.append(tid)
+                print("tool", name, tid)
+
+    agent = req("GET", f"/v1/agents/{AGENT_ID}")
+    current = {t.get("id") for t in (agent.get("tools") or []) if t.get("id")}
+    for tid in attach_ids:
+        if tid in current:
+            print("already attached", tid)
+            continue
+        req("PATCH", f"/v1/agents/{AGENT_ID}/tools/attach/{tid}")
+        print("attached", tid)
+
+    print("done")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
