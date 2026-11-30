@@ -428,6 +428,21 @@ class Application:
             # Start queue processor
             asyncio.create_task(self.queue_processor.start())
 
+            # Optional SEP control plane (lookup + mid-turn send for MCP)
+            self._sep_control = None
+            from runtime.core.sep_control import SepControlServer, sep_enabled
+            from runtime.core.sep_service import SepService, set_sep_service
+
+            if sep_enabled():
+                sep_service = SepService(self.plugin_manager)
+                set_sep_service(sep_service)
+                self._sep_control = SepControlServer(sep_service)
+                await self._sep_control.start()
+                logger.info(
+                    "SEP enabled (stdio MCP: python -m runtime.sep_mcp; "
+                    "socket run/sep.sock unless BROCA_SEP_SOCKET set)"
+                )
+
             logger.info("✅ Application started successfully!")
 
             # Set initial settings mtime so first _check_settings() doesn't spuriously reload
@@ -481,6 +496,13 @@ class Application:
                     await asyncio.gather(*self._tasks, return_exceptions=True)
 
             # Stop components in reverse order
+            if getattr(self, "_sep_control", None) is not None:
+                logger.info("🛑 Stopping SEP control plane...")
+                await self._sep_control.stop()
+                from runtime.core.sep_service import set_sep_service
+
+                set_sep_service(None)
+
             if self.queue_processor:
                 logger.info("🛑 Stopping queue processor...")
                 await self.queue_processor.stop()

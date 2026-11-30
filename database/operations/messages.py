@@ -77,6 +77,33 @@ async def update_message_with_response(message_id: int, agent_response: str) -> 
         await db.commit()
 
 
+async def mark_message_processed(
+    message_id: int, *, agent_response: str | None = None
+) -> None:
+    """Mark a message processed (SEP outbound rows use this after insert)."""
+    async with get_pool().connection() as db:
+        if agent_response is not None:
+            await db.execute(
+                """
+                UPDATE messages
+                SET agent_response = ?,
+                    processed = 1
+                WHERE id = ?
+                """,
+                (agent_response, message_id),
+            )
+        else:
+            await db.execute(
+                """
+                UPDATE messages
+                SET processed = 1
+                WHERE id = ?
+                """,
+                (message_id,),
+            )
+        await db.commit()
+
+
 async def get_message_history() -> list[dict]:
     """
     Get the message history with user details, including message content, response, and user metadata.
