@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Register Broca SEP stdio MCP on Letta and attach lookup_users + send_message.
 
-Run on moya (or with tunnel to Letta). Requires LETTA_API_KEY.
+Run on moya (or with tunnel to Letta). Requires LETTA_API_KEY / AGENT_API_KEY.
 
 Env:
-  LETTA_BASE          default http://127.0.0.1:8284
-  LETTA_API_KEY       required
-  SEP_AGENT_ID        Letta agent to attach (required)
-  SEP_MCP_SERVER_NAME default broca-sep-<uid>
-  SEP_MCP_RUN_SCRIPT  path to run-sep-mcp-stdio.sh for that Broca
+  LETTA_BASE / LETTA_BASE_URL   default http://127.0.0.1:8284
+  LETTA_API_KEY / AGENT_API_KEY required
+  SEP_AGENT_ID                 Letta agent to attach (required)
+  SEP_MCP_SERVER_NAME          default broca-sep
+  SEP_MCP_RUN_SCRIPT           path to run-sep-mcp-stdio.sh for that Broca
 """
 
 from __future__ import annotations
@@ -19,18 +19,30 @@ import sys
 import urllib.error
 import urllib.request
 
-LETTA_BASE = os.getenv("LETTA_BASE", "http://127.0.0.1:8284").rstrip("/")
+LETTA_BASE = (
+    os.getenv("LETTA_BASE")
+    or os.getenv("LETTA_BASE_URL")
+    or "http://127.0.0.1:8284"
+).rstrip("/")
 AGENT_ID = os.getenv("SEP_AGENT_ID", "").strip()
 SERVER_NAME = os.getenv("SEP_MCP_SERVER_NAME", "broca-sep").strip()
 RUN_SCRIPT = os.getenv("SEP_MCP_RUN_SCRIPT", "").strip()
 TOOL_NAMES = frozenset({"lookup_users", "send_message"})
 
 
+def _api_key() -> str:
+    for k in ("LETTA_API_KEY", "AGENT_API_KEY", "LETTA_SERVER_PASSWORD"):
+        v = os.environ.get(k, "").strip()
+        if v:
+            return v
+    return ""
+
+
 def req(method: str, path: str, body: dict | None = None):
-    key = os.environ["LETTA_API_KEY"]
+    key = _api_key()
     data = None if body is None else json.dumps(body).encode()
     if method.upper() in ("POST", "PATCH", "PUT") and data is None:
-        data = b""
+        data = b"{}"
     r = urllib.request.Request(
         LETTA_BASE + path,
         data=data,
@@ -38,6 +50,7 @@ def req(method: str, path: str, body: dict | None = None):
         headers={
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
+            "Accept": "application/json",
         },
     )
     try:
@@ -56,8 +69,8 @@ def tool_list(payload):
 
 
 def main() -> int:
-    if not os.getenv("LETTA_API_KEY"):
-        print("LETTA_API_KEY required", file=sys.stderr)
+    if not _api_key():
+        print("LETTA_API_KEY (or AGENT_API_KEY) required", file=sys.stderr)
         return 2
     if not AGENT_ID:
         print("SEP_AGENT_ID required", file=sys.stderr)
@@ -85,16 +98,22 @@ def main() -> int:
                     "mcp_server_type": "stdio",
                     "command": RUN_SCRIPT,
                     "args": [],
+                    "env": None,
                 },
             },
         )
         server_id = created.get("id") or (created.get("mcp_server") or {}).get("id")
         print("created mcp server", server_id)
 
+    if not server_id:
+        print("no server id", file=sys.stderr)
+        return 1
+
+    # Discover tools: GET connect + PATCH refresh + POST resync (best-effort)
     for method, path, label in (
-        ("POST", f"/v1/mcp-servers/connect/{server_id}", "connect"),
-        ("POST", f"/v1/mcp-servers/{server_id}/refresh", "refresh"),
-        ("POST", f"/v1/tools/mcp/servers/{SERVER_NAME}/sync", "sync"),
+        ("GET", f"/v1/mcp-servers/connect/{server_id}", "connect"),
+        ("PATCH", f"/v1/mcp-servers/{server_id}/refresh", "refresh"),
+        ("POST", f"/v1/tools/mcp/servers/{SERVER_NAME}/resync", "resync"),
     ):
         try:
             req(method, path)
@@ -102,7 +121,21 @@ def main() -> int:
         except Exception as exc:
             print(label, "skip/fail", exc)
 
-    tools = tool_list(req("GET", f"/v1/mcp-servers/{server_id}/tools"))
+    # Prefer trailing slash (Rico pattern)
+    tools = []
+    for path in (
+        f"/v1/mcp-servers/{server_id}/tools/",
+        f"/v1/mcp-servers/{server_id}/tools",
+        f"/v1/tools/mcp/servers/{SERVER_NAME}/tools",
+    ):
+        try:
+            tools = tool_list(req("GET", path))
+            if tools:
+                print("tools from", path, len(tools))
+                break
+        except Exception as exc:
+            print("list", path, "fail", exc)
+
     attach_ids = []
     for t in tools:
         name = t.get("name") or ""
@@ -113,6 +146,10 @@ def main() -> int:
             if tid:
                 attach_ids.append(tid)
                 print("tool", name, tid)
+
+    if not attach_ids:
+        print("No SEP tools discovered to attach", file=sys.stderr)
+        return 1
 
     agent = req("GET", f"/v1/agents/{AGENT_ID}")
     current = {t.get("id") for t in (agent.get("tools") or []) if t.get("id")}
