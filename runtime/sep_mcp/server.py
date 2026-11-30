@@ -1,7 +1,10 @@
-"""SEP MCP stdio server — official mcp SDK (same pattern as SMCP for Letta).
+"""SEP MCP stdio server — official mcp SDK (SMCP-compatible for Letta).
 
 Tools: lookup_users, send_message. Talks to Broca SEP control over Unix socket
 (or BROCA_SEP_URL HTTP).
+
+Supports mcp 1.x list_tools/call_tool decorators and mcp 2.x add_request_handler
+(same bind pattern as sanctum smcp).
 """
 
 from __future__ import annotations
@@ -24,7 +27,7 @@ logger = logging.getLogger("broca-sep-mcp")
 from mcp.server import NotificationOptions, Server
 from mcp.server.models import InitializationOptions
 from mcp.server.stdio import stdio_server
-from mcp.types import TextContent, Tool
+from mcp.types import CallToolResult, TextContent, Tool
 
 from runtime.sep_mcp.client import sep_call
 
@@ -84,17 +87,58 @@ TOOLS = [
 ]
 
 
-def create_server() -> Server:
-    server = Server(SERVER_NAME)
+def _tool_text_result(text: str, *, is_error: bool = False) -> CallToolResult:
+    return CallToolResult(
+        content=[TextContent(type="text", text=text)],
+        isError=is_error,
+    )
 
-    @server.list_tools()
-    async def list_tools() -> list[Tool]:
+
+def bind_mcp_tool_handlers(server: Server, list_tools_handler, call_tool_handler) -> None:
+    """mcp 1.x decorators or mcp 2.x request handlers (SMCP issue #57)."""
+    list_reg = getattr(server, "list_tools", None)
+    call_reg = getattr(server, "call_tool", None)
+    if callable(list_reg) and callable(call_reg):
+        list_reg()(list_tools_handler)
+        call_reg()(call_tool_handler)
+        return
+
+    add_handler = getattr(server, "add_request_handler", None)
+    if not callable(add_handler):
+        raise RuntimeError(
+            "MCP Server exposes neither list_tools/call_tool nor add_request_handler"
+        )
+
+    from mcp.types import CallToolRequestParams, ListToolsResult, PaginatedRequestParams
+
+    async def on_list_tools(_ctx, _params):
+        tools = await list_tools_handler()
+        if isinstance(tools, ListToolsResult):
+            return tools
+        return ListToolsResult(tools=list(tools))
+
+    async def on_call_tool(_ctx, params: CallToolRequestParams):
+        arguments = params.arguments or {}
+        if not isinstance(arguments, dict):
+            arguments = dict(arguments)
+        return await call_tool_handler(params.name, arguments)
+
+    add_handler("tools/list", PaginatedRequestParams, on_list_tools)
+    add_handler("tools/call", CallToolRequestParams, on_call_tool)
+
+
+def create_server() -> Server:
+    try:
+        server = Server(name=SERVER_NAME, version=SERVER_VERSION)
+    except TypeError:
+        server = Server(SERVER_NAME)
+
+    async def list_tools_handler():
         return TOOLS
 
-    @server.call_tool()
-    async def call_tool(name: str, arguments: dict[str, Any] | None):
+    async def call_tool_handler(tool_name: str, arguments: dict[str, Any]):
         args = arguments or {}
-        if name == "lookup_users":
+        if tool_name == "lookup_users":
             result = await sep_call(
                 "lookup_users",
                 {
@@ -102,7 +146,7 @@ def create_server() -> Server:
                     "limit": args.get("limit", 50),
                 },
             )
-        elif name == "send_message":
+        elif tool_name == "send_message":
             result = await sep_call(
                 "send_message",
                 {
@@ -113,18 +157,18 @@ def create_server() -> Server:
                 },
             )
         else:
-            result = {"ok": False, "error": f"unknown tool: {name}"}
+            result = {"ok": False, "error": f"unknown tool: {tool_name}"}
 
         text = json.dumps(result, indent=2, ensure_ascii=False)
-        # MCP call_tool returns list of content blocks
-        return [TextContent(type="text", text=text)]
+        is_error = not result.get("ok", True)
+        return _tool_text_result(text, is_error=is_error)
 
+    bind_mcp_tool_handlers(server, list_tools_handler, call_tool_handler)
     return server
 
 
 async def run_stdio() -> None:
     """Main stdio MCP loop (Letta-compatible)."""
-    # Quiet any handlers that might touch stdout
     root = logging.getLogger()
     for handler in list(root.handlers):
         if isinstance(handler, logging.StreamHandler) and getattr(
@@ -134,18 +178,23 @@ async def run_stdio() -> None:
 
     server = create_server()
     async with stdio_server() as (read_stream, write_stream):
-        await server.run(
-            read_stream,
-            write_stream,
-            InitializationOptions(
+        init_opts = None
+        create_init = getattr(server, "create_initialization_options", None)
+        if callable(create_init):
+            try:
+                init_opts = create_init()
+            except TypeError:
+                init_opts = None
+        if init_opts is None:
+            init_opts = InitializationOptions(
                 server_name=SERVER_NAME,
                 server_version=SERVER_VERSION,
                 capabilities=server.get_capabilities(
                     notification_options=NotificationOptions(),
                     experimental_capabilities={},
                 ),
-            ),
-        )
+            )
+        await server.run(read_stream, write_stream, init_opts)
 
 
 def main() -> None:
