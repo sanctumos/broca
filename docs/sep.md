@@ -42,8 +42,9 @@ Env for the MCP process:
 
 1. **`lookup_users`** — `query`, `limit` → users + **sendable** channels only
    (platforms with a registered plugin send handler).
-2. **`send_message`** — `text` + `profile_id` **or** `platform` + `platform_user_id`.
+2. **`broca_send`** — `text` + `profile_id` **or** `platform` + `platform_user_id`.
    Delivers now, writes a Broca transcript row, does not swap human blocks.
+   Named `broca_send` on purpose: Letta reserves `send_message` for its assistant mouth.
 
 ## Channels
 

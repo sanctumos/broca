@@ -1,7 +1,11 @@
 """SEP MCP stdio server — official mcp SDK (SMCP-compatible for Letta).
 
-Tools: lookup_users, send_message. Talks to Broca SEP control over Unix socket
+Tools: lookup_users, broca_send. Talks to Broca SEP control over Unix socket
 (or BROCA_SEP_URL HTTP).
+
+``broca_send`` is intentional — Letta treats the name ``send_message`` as its
+designated assistant-message mouth (kwarg ``message``). Broca SEP uses ``text``
++ platform addressing, so sharing that name 400s Letta history listing.
 
 Supports mcp 1.x list_tools/call_tool decorators and mcp 2.x add_request_handler
 (same bind pattern as sanctum smcp).
@@ -40,7 +44,7 @@ TOOLS = [
         description=(
             "Search users known to this Broca instance. Returns people and their "
             "sendable channels (platforms with a send handler). Use before "
-            "send_message when you need a profile_id or platform + platform_user_id."
+            "broca_send when you need a profile_id or platform + platform_user_id."
         ),
         inputSchema={
             "type": "object",
@@ -58,11 +62,13 @@ TOOLS = [
         },
     ),
     Tool(
-        name="send_message",
+        name="broca_send",
         description=(
             "Send a message to a Broca user on a chosen channel mid-turn "
             "(SEP). Does not end the current speaker's turn. Provide "
-            "profile_id OR platform + platform_user_id, plus text."
+            "profile_id OR platform + platform_user_id, plus text. "
+            "Not Letta's send_message — that name is reserved for Letta's "
+            "assistant mouth."
         ),
         inputSchema={
             "type": "object",
@@ -146,7 +152,8 @@ def create_server() -> Server:
                     "limit": args.get("limit", 50),
                 },
             )
-        elif tool_name == "send_message":
+        elif tool_name in ("broca_send", "send_message"):
+            # send_message kept as call alias during cutover; MCP advertises broca_send only.
             result = await sep_call(
                 "send_message",
                 {

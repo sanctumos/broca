@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Register Broca SEP stdio MCP on Letta and attach lookup_users + send_message.
+"""Register Broca SEP stdio MCP on Letta and attach lookup_users + broca_send.
 
 Run on moya (or with tunnel to Letta). Requires LETTA_API_KEY / AGENT_API_KEY.
 
@@ -27,7 +27,7 @@ LETTA_BASE = (
 AGENT_ID = os.getenv("SEP_AGENT_ID", "").strip()
 SERVER_NAME = os.getenv("SEP_MCP_SERVER_NAME", "broca-sep").strip()
 RUN_SCRIPT = os.getenv("SEP_MCP_RUN_SCRIPT", "").strip()
-TOOL_NAMES = frozenset({"lookup_users", "send_message"})
+TOOL_NAMES = frozenset({"lookup_users", "broca_send"})
 
 
 def _api_key() -> str:
@@ -140,7 +140,7 @@ def main() -> int:
     for t in tools:
         name = t.get("name") or ""
         if name in TOOL_NAMES or name.endswith("lookup_users") or name.endswith(
-            "send_message"
+            "broca_send"
         ):
             tid = t.get("id")
             if tid:
@@ -152,7 +152,24 @@ def main() -> int:
         return 1
 
     agent = req("GET", f"/v1/agents/{AGENT_ID}")
-    current = {t.get("id") for t in (agent.get("tools") or []) if t.get("id")}
+    tools_on_agent = agent.get("tools") or []
+    current = {t.get("id") for t in tools_on_agent if t.get("id")}
+
+    # Detach legacy MCP tool named send_message (Letta reserved) if still attached.
+    for t in tools_on_agent:
+        name = (t.get("name") or "").strip()
+        tid = t.get("id")
+        if not tid:
+            continue
+        bare = name.split("__")[-1] if "__" in name else name
+        if bare == "send_message" or name.endswith("send_message"):
+            try:
+                req("PATCH", f"/v1/agents/{AGENT_ID}/tools/detach/{tid}")
+                print("detached legacy", name, tid)
+                current.discard(tid)
+            except Exception as exc:
+                print("detach fail", name, tid, exc)
+
     for tid in attach_ids:
         if tid in current:
             print("already attached", tid)
